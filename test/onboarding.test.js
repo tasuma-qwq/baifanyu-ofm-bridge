@@ -128,13 +128,15 @@ test('native plugin exposes explicit onboarding without overriding new or resume
   const agent = { id: 'current-existing-session', session: { requestHeader: () => undefined } };
   assert.equal(events.has('agent/created'), false);
   assert.equal(selected.length, 0);
+  const accountDefault = await tool.execute({}, { agent });
+  assert.equal(selected.at(-1).provider, 'qodercn', 'new onboarding defaults to an account channel');
   const result = await tool.execute({ provider: 'free' }, { agent });
   assert.equal(result.ofmRoutingConfirmed, false);
   assert.equal(selected.at(-1).sessionId, agent.id);
   const rejected = await command.handler({ agent, rawInput: 'fallback', signal: new AbortController().signal });
   assert.equal(rejected.kind, 'error'); assert.match(rejected.text, /OFFICIAL_CONFIRMATION_REQUIRED/);
 });
-test('rotation observation uses only actual observed selector calls and never saves account identities', async t => {
+test('selector observation never claims physical rotation and never saves account identities', async t => {
   const { value: s, dir } = store(t);
   const accountRoute = { provider: 'qodercn', model: 'dfmodel', reasoningEffort: 'max' };
   s.update({ route: accountRoute });
@@ -149,11 +151,14 @@ test('rotation observation uses only actual observed selector calls and never sa
     yield { type: 'finish', reason: { kind: 'stop' } };
   })());
   for await (const _ of chunks) {}
-  assert.equal(s.read().receipts['same-session'].rotationObserved, true);
+  assert.equal(s.read().receipts['same-session'].selectionObserved, true);
+  assert.equal(s.read().receipts['same-session'].rotationObserved, false);
   assert.equal(s.read().receipts['same-session'].distinctAccounts, 2);
   const result = await onboard({ catalog: catalog(), current: catalog().default, provider: 'qodercn', select, store: s, pool, sessionId: 'same-session' });
   assert.equal(result.status, 'complete');
-  assert.equal(result.rotation.verified, true); assert.equal(result.rotation.exercised, true);
+  assert.equal(result.rotation.status, 'selection-observed');
+  assert.equal(result.rotation.selectionObserved, true);
+  assert.equal(result.rotation.verified, false); assert.equal(result.rotation.exercised, false);
   assert.equal(result.ofmAccountPoolConfirmed, true);
   assert.doesNotMatch(fs.readFileSync(path.join(dir, 'onboarding-policy.json'), 'utf8'), /private-first|private-second|private-token/);
   cleanup(); assert.equal(pool.getAvailableAccount, original);
@@ -237,7 +242,7 @@ test('status does not reuse an old OFM receipt after the user changes the actual
   apply(ctx, { policyFile: path.join(dir, 'policy.json'), ofmControl: async () => ({ enabled: true }) });
   const agent = { id: 'same', session: { requestHeader: () => undefined } };
   const invoke = rawInput => command.handler({ agent, rawInput, signal: new AbortController().signal });
-  await invoke('onboard');
+  await invoke('onboard free');
   for await (const _ of events.get('llm/stream')({ ...route, sessionId: agent.id }, async () => (async function* () { yield { type: 'finish', reason: { kind: 'stop' } }; })())) {}
   assert.equal(JSON.parse((await invoke('status')).text).ofmRoutingConfirmed, true);
   actual = { provider: 'deepseek-official', model: 'deepseek-flash' };
@@ -263,7 +268,7 @@ test('session receipts remain independent without enforcing their saved routes',
     const result = await command.handler({ agent, rawInput, signal: new AbortController().signal });
     assert.equal(result.kind, 'success', result.text); return JSON.parse(result.text);
   };
-  await invoke(free, 'onboard');
+  await invoke(free, 'onboard free');
   await invoke(account, 'onboard qodercn');
   const run = async agent => {
     for await (const _ of events.get('llm/stream')({ ...selections.get(agent.id), sessionId: agent.id }, async () => (async function* () {

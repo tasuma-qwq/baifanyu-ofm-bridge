@@ -9,6 +9,7 @@ import path from 'node:path';
 import yaml from 'js-yaml';
 import { createPolicyStore, observeAccountPool, observeStream, guard } from '../src/onboarding.js';
 import { acquireStateLock } from '../src/configuration.js';
+import { DshClient } from '../src/dsh-client.js';
 import { apply } from '../src/plugin.js';
 
 const ds = { id: 'deepseek-fixture-free', reasoning: { efforts: [{ id: 'max' }] } };
@@ -46,9 +47,18 @@ test('the bundle patch owns only its own rows and carries no expression gates', 
   const rows = layers.flatMap(layer => layer.insert ?? []);
   assert.deepEqual(rows.map(row => row.id), ['baifanyu-ofm']);
   for (const row of rows) {
-    // A bare package name would also carry that plugin's browser half, and a
-    // second half can fail the merged client bundle and abort the whole boot.
-    assert.match(row.name, /^baifanyu-ofm\//, 'only sub-path rows of this bundle may be inserted');
+    // 0.3.1 的崩溃来自**第三方**插件（OFM）的裸包名行：那会连带注册它的浏览器
+    // 半身，两份同名 provider 能让整个启动 abort。这条约束依然成立，因此仍然
+    // 禁止任何外部包名。
+    //
+    // 但本插件自己的浏览器半身（反代设置页）只绑定在**裸包名**行上——宿主
+    // dsh-client-modules 按行名解析 manifest，`baifanyu-ofm/plugin` 这类子路径
+    // 行不带半身（0.3.4 实测：子路径行下 settings.section 永不出现）。所以本行
+    // 必须是裸包名；它携带的是本插件自己的、唯一的一份半身。
+    assert.equal(row.name, 'baifanyu-ofm', 'the row must be this package itself, never a third-party name');
+    const manifest = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+    assert.equal(manifest.dsh?.client?.platform, 'web', 'a bare row only makes sense with a declared browser half');
+    assert.equal(manifest.exports?.['./client'], './client.js', 'the browser half must resolve for the bare row');
     assert.equal(row.disabled, undefined, 'no conditional mount gate');
   }
 });
@@ -130,6 +140,75 @@ test('a guarded host call always settles, on answer, deadline or cancellation', 
   const pending = guard(() => new Promise(() => {}), { signal: controller.signal, timeoutMs: 60000 });
   controller.abort();
   await assert.rejects(pending, { code: 'HOST_CALL_CANCELLED' });
+});
+test('an already-cancelled guard and a cancellation before its microtask never start the operation', async () => {
+  let calls = 0;
+  const operation = () => { calls++; };
+  await assert.rejects(guard(operation, { signal: AbortSignal.abort(new Error('cancel before call')) }), { code: 'HOST_CALL_CANCELLED' });
+  const controller = new AbortController();
+  const pending = guard(operation, { signal: controller.signal });
+  controller.abort(new Error('cancel before microtask'));
+  await assert.rejects(pending, { code: 'HOST_CALL_CANCELLED' });
+  assert.equal(calls, 0);
+});
+test('a guard passes cancellation to cooperative work and never accepts a late answer', async () => {
+  let observedSignal;
+  let answer;
+  const pending = guard(signal => {
+    observedSignal = signal;
+    return new Promise(resolve => { answer = resolve; });
+  }, { timeoutMs: 20 });
+  await assert.rejects(pending, { code: 'HOST_CALL_STALLED' });
+  assert.equal(observedSignal.aborted, true);
+  assert.equal(observedSignal.reason.code, 'HOST_CALL_STALLED');
+  answer('late answer');
+  await assert.rejects(pending, { code: 'HOST_CALL_STALLED' });
+});
+test('a pre-cancelled onboarding tool does not start OFM control, catalog or selection', async t => {
+  const { run, calls } = harness(t);
+  await assert.rejects(run(AbortSignal.abort(new Error('synthetic cancellation'))), { code: 'HOST_CALL_CANCELLED' });
+  assert.deepEqual(calls, []);
+});
+test('a timed-out native selection cannot write a late success into the onboarding record', async t => {
+  let answer;
+  const { run, dir } = harness(t, { select: route => new Promise(resolve => { answer = () => resolve({ selected: route }); }) });
+  const result = await run();
+  assert.equal(result.code, 'HOST_CALL_STALLED');
+  answer();
+  await new Promise(resolve => setImmediate(resolve));
+  const file = path.join(dir, 'policy.json');
+  assert.equal(fs.existsSync(file), false, 'the host may finish later, but no confirmed route is persisted by this operation');
+});
+test('loopback OFM requests receive the caller cancellation signal without reading credentials', async t => {
+  const dir = tempDir(t);
+  const originalAuthenticate = DshClient.prototype.authenticate;
+  const originalFetch = globalThis.fetch;
+  let observedSignal;
+  let ready;
+  const requested = new Promise(resolve => { ready = resolve; });
+  DshClient.prototype.authenticate = async function (signal) {
+    assert.ok(signal instanceof AbortSignal);
+    this.cookie = 'synthetic=fixture';
+  };
+  globalThis.fetch = async (_url, options) => new Promise((_resolve, reject) => {
+    observedSignal = options.signal;
+    ready();
+    options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true });
+  });
+  t.after(() => { DshClient.prototype.authenticate = originalAuthenticate; globalThis.fetch = originalFetch; });
+  const tools = [];
+  const ctx = { logger: { warn() {} }, on() {}, commands: { register() {} },
+    get: key => key === 'webServer' ? { port: 9, host: '127.0.0.1', protocol: 'http:' } : undefined,
+    llm: { listProviders: () => [{ id: 'our-free-model' }] },
+    inject: (deps, fn) => deps.includes('tools') ? fn({ tools: { register: tool => tools.push(tool) } }) : undefined,
+    sessionController: { modelCatalog: async () => { throw new Error('catalog must not run after cancellation'); } } };
+  apply(ctx, { policyFile: path.join(dir, 'policy.json') });
+  const controller = new AbortController();
+  const pending = tools.find(tool => tool.name === 'bfy_ofm_onboard').execute({ provider: 'free' }, { agent: { id: 'synthetic' }, signal: controller.signal });
+  await requested;
+  controller.abort(new Error('synthetic caller cancellation'));
+  await assert.rejects(pending, { code: 'HOST_CALL_CANCELLED' });
+  assert.equal(observedSignal.aborted, true);
 });
 test('a lock left behind by a killed run is replaced, a live owner is not', t => {
   const dir = tempDir(t);

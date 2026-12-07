@@ -170,6 +170,34 @@ test('失败分类：只有车道级原因才冷却，业务错误不牵连车�
   assert.equal(classifyLaneFailure({ message: 'content policy violation' }), null);
 });
 
+test('取消和明确请求类错误不进入渠道冷却；结构化状态优先于消息文本', () => {
+  assert.equal(classifyLaneFailure({ code: 'ABORTED', message: 'stream cancelled by caller' }), null);
+  assert.equal(classifyLaneFailure({ code: 'CANCELLED', message: 'upstream stream timeout' }), null);
+  assert.equal(classifyLaneFailure({ status: 400, message: 'invalid stream request' }), null);
+  assert.equal(classifyLaneFailure({ status: 404, message: 'upstream stream failed' }), null);
+  assert.equal(classifyLaneFailure({ status: 401, message: 'timeout' }).kind, 'auth');
+  assert.equal(classifyLaneFailure({ status: 402, message: 'stream quota exhausted' }).kind, 'quota');
+  assert.equal(classifyLaneFailure({ status: 429, message: 'upstream timeout' }).kind, 'rate-limit');
+  assert.equal(classifyLaneFailure({ status: 503, message: 'request rejected' }).kind, 'transport');
+  assert.equal(classifyLaneFailure({ message: 'some unknown application error' }), null);
+});
+
+test('较短新失败不覆盖尚未到期的长冷却；clear 和过期仍恢复', (t) => {
+  const file = tempFile(t);
+  let at = 1000;
+  const ledger = createLaneLedger({ file, now: () => at });
+  ledger.cool('qodercn/dfmodel', { kind: 'auth', reason: 'long hold', ms: 60000 });
+  const prior = ledger.cooling('qodercn/dfmodel');
+  at += 1000;
+  ledger.cool('qodercn/dfmodel', { kind: 'transport', reason: 'short hold', ms: 1000 });
+  assert.deepEqual(ledger.cooling('qodercn/dfmodel'), prior);
+  ledger.clear('qodercn/dfmodel');
+  assert.equal(ledger.cooling('qodercn/dfmodel'), null);
+  ledger.cool('qodercn/dfmodel', { kind: 'auth', ms: 1000 });
+  at += 1001;
+  assert.equal(ledger.cooling('qodercn/dfmodel'), null);
+});
+
 test('默认链仅含 Qoder CN 免费模型与 TRAE 保底', () => {
   assert.deepEqual(DEFAULT_LANE_CHAIN.map(laneKey), [
     'qodercn/dfmodel',
@@ -211,4 +239,15 @@ test('public-pool reasoning vocab maps disabled and balanced/deep without invent
   const directory = efforts => ({ groups: [{ id: lane.provider, models: [{ id: lane.model, reasoning: { efforts: efforts.map(id => ({ id })) } }] }] });
   assert.equal(resolveLaneEffort({ lane, catalog: directory(['disabled', 'low', 'high', 'max']), globalEffort: 'lowest' }), 'disabled');
   assert.equal(resolveLaneEffort({ lane, catalog: directory(['light', 'balanced', 'deep']), globalEffort: 'high' }), 'deep');
+});
+
+test('host cancellation and host connection failures never cool an upstream model lane', () => {
+  for (const code of ['ABORTED', 'HOST_CALL_CANCELLED', 'ERR_ABORTED', 'RUN_TIMEOUT']) {
+    assert.equal(classifyLaneFailure({ code, status: 503, message: 'stream or upstream stopped' }), null);
+  }
+  for (const status of [401, 429, 503]) {
+    assert.equal(classifyLaneFailure({ scope: 'host', status, message: 'DSH interface failed' }), null);
+  }
+  assert.equal(classifyLaneFailure({ status: 401 }).kind, 'auth');
+  assert.equal(classifyLaneFailure({ status: 503 }).kind, 'transport');
 });

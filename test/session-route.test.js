@@ -38,6 +38,33 @@ test('selection follows cooldown and task effort; no prompt is submitted', async
   assert.ok(calls.every(([method]) => method === 'session/selectModel'));
 });
 
+test('selection forwards the caller signal to the host model-selection RPC', async () => {
+  const controller = new AbortController();
+  let received;
+  const api = { callUnary: async (_method, _payload, signal) => { received = signal; return { result: { ok: true, value: {} } }; } };
+  await selectSessionRoute({ config: readConfig(), sessionId: 'fixture', api, catalog, now, signal: controller.signal });
+  assert.equal(received, controller.signal);
+});
+
+test('selection does not start or accept model-selection RPC after cancellation', async () => {
+  const config = readConfig();
+  const controller = new AbortController();
+  controller.abort(new Error('already cancelled'));
+  let calls = 0;
+  await assert.rejects(selectSessionRoute({ config, sessionId: 'fixture', catalog, now, signal: controller.signal,
+    api: { callUnary: async () => { calls++; return { result: { ok: true, value: {} } }; } } }), { code: 'ABORTED' });
+  assert.equal(calls, 0);
+
+  const late = new AbortController();
+  let resolveRpc;
+  const pending = selectSessionRoute({ config, sessionId: 'fixture', catalog, now, signal: late.signal,
+    api: { callUnary: async () => new Promise(resolve => { resolveRpc = resolve; }) } });
+  await new Promise(resolve => setImmediate(resolve));
+  late.abort(new Error('cancel while host selects'));
+  resolveRpc({ result: { ok: true, value: {} } });
+  await assert.rejects(pending, { code: 'ABORTED' });
+});
+
 test('missing or expired promotion skips CN even if it is catalogued', async () => {
   for (const expiry of [undefined, 'not-a-date', '1970-01-01T00:00:00Z']) {
     const config = readConfig();
@@ -79,6 +106,12 @@ test('replay requires confirmed cancellation, no tool call and no external actio
     { externalActionState: 'unknown' }, { externalActionState: 'success' },
     { externalActionState: undefined }, { error: { message: 'content policy violation' } }
   ]) assert.equal(mayReplayTurn({ ...safe, ...unsafe }), false);
+  assert.equal(mayReplayTurn({ ...safe, error: { code: 'ABORTED', message: 'stream cancelled by caller' } }), false);
+  assert.equal(mayReplayTurn({ ...safe, error: Object.assign(new Error('caller stopped'), { code: 'ABORTED' }) }), false);
+  assert.equal(mayReplayTurn({ ...safe, error: { code: 'HOST_CALL_CANCELLED', message: 'stream cancelled', status: 503 } }), false);
+  assert.equal(mayReplayTurn({ ...safe, error: { scope: 'host', code: 'TRANSPORT', status: 503 } }), false);
+  const controller = new AbortController(); controller.abort(new Error('caller stopped'));
+  assert.equal(mayReplayTurn({ ...safe, signal: controller.signal }), false);
 });
 
 test('bounded attempts never retry an unknown send and never exceed two attempts', async () => {

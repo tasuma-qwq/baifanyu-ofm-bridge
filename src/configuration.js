@@ -8,7 +8,7 @@ import { FORBIDDEN_PROVIDERS, laneKey } from './model-lanes.js';
 // anything else requires an explicit project-level integration, never a guess.
 const OFM_PROVIDERS = new Set(['our-free-model', 'our-free-model-region', 'qoder', 'qodercn', 'trae', 'lobsterai', 'cline', 'loomy', 'raccoon', 'minimax', 'zcode', 'gemini']);
 export const PUBLIC_POOL_NOTICE = '免费公开池是共享服务，可能限流、拥堵、超时，受网络与地区影响，模型会变化；不保证无限量或长期可用。';
-export const ACCOUNT_SETUP_GUIDE = '需要自己的账号时，在 DSH 设置 → Our Free Model → 账号/渠道页面添加并授权账号，核对额度及可能费用、启用模型并刷新目录，再用 setup --lanes 显式选择。详见 https://github.com/tasuma-qwq/baifanyu-ofm-bridge/blob/main/docs/public-pool-and-accounts.md';
+export const ACCOUNT_SETUP_GUIDE = '需要自己的账号时，在 DSH 设置 → 白饭鱼反代 → 账号 Router 中连接自己的账号，核对额度及可能费用、启用模型并刷新目录，再用 setup --lanes 显式选择。详见 https://github.com/tasuma-qwq/baifanyu-ofm-bridge/blob/main/docs/public-pool-and-accounts.md';
 export function defaultConfigFile(dshHome = process.env.DSH_HOME ?? path.join(os.homedir(), '.dsh')) {
   return path.join(dshHome, 'baifanyu-ofm', 'config.local.json');
 }
@@ -36,8 +36,8 @@ export function discoverLanes(catalog) {
   });
 }
 export function makeConfiguration(catalog, requested = [], { qoderCnFreeUntil } = {}) {
-  const keys = [...new Set(requested.length ? requested : publicPoolLanes(catalog))];
-  if (!keys.length) throw Object.assign(new Error('当前目录没有可确认的免费公开池模型；先在 OFM 中启用公开池并刷新，或添加自己的账号后显式指定 --lanes'), { code: 'PUBLIC_POOL_UNAVAILABLE' });
+  const keys = [...new Set(requested)];
+  if (!keys.length) throw Object.assign(new Error('请先在白饭鱼账号 Router 连接账号，再用 --lanes 显式选择账号模型'), { code: 'ACCOUNT_SELECTION_REQUIRED' });
   const available = discoverLanes(catalog);
   const laneChain = keys.map(key => {
     const match = available.find(l => laneKey(l) === key);

@@ -7,28 +7,38 @@ import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 const requestTrace = new AsyncLocalStorage();
+const observationOwners = new WeakMap();
 // Host services are awaited without their own deadlines, so every call the
 // plugin makes on behalf of a turn gets a local ceiling: a stalled host call
 // must end as an error the user can read, never as a turn that never returns.
 export const DEFAULT_HOST_TIMEOUT_MS = 15000;
 const POOL_OBSERVER = Symbol.for('baifanyu-ofm.account-pool-observer');
 export function guard(operation, { signal, timeoutMs = DEFAULT_HOST_TIMEOUT_MS, label = '宿主调用' } = {}) {
-  const started = Promise.resolve().then(() => operation());
-  // The host keeps working on its own promise after we stop waiting for it.
-  started.catch(() => {});
+  if (signal?.aborted) return Promise.reject(cancelled(signal, label));
+  const controller = new AbortController();
   let onAbort;
   let timer;
   const stopped = new Promise((_resolve, reject) => {
-    timer = setTimeout(() => reject(fail('HOST_CALL_STALLED',
+    const stop = error => { controller.abort(error); reject(error); };
+    timer = setTimeout(() => stop(fail('HOST_CALL_STALLED',
       `宿主在 ${Math.round(timeoutMs / 1000)} 秒内没有完成${label}，本插件已停止等待`,
       '未确认的调用不能当作已完成；先检查 DSH 与 OFM 是否仍在处理，再用 status 核对实际状态，不重复提交。')), timeoutMs);
-    if (signal?.aborted) reject(cancelled(signal, label));
-    else if (signal) {
-      onAbort = () => reject(cancelled(signal, label));
+    if (signal) {
+      onAbort = () => stop(cancelled(signal, label));
       signal.addEventListener('abort', onAbort, { once: true });
     }
   });
-  return Promise.race([started, stopped]).finally(() => {
+  const started = Promise.resolve().then(() => {
+    // Cancellation can arrive after guard() returns but before this microtask.
+    // Native host APIs may ignore this signal; stopping our wait does not prove
+    // that an already-started host operation stopped or produced no side effect.
+    controller.signal.throwIfAborted();
+    return operation(controller.signal);
+  });
+  return Promise.race([started, stopped]).then(value => {
+    controller.signal.throwIfAborted();
+    return value;
+  }).finally(() => {
     clearTimeout(timer);
     if (signal && onAbort) signal.removeEventListener('abort', onAbort);
   });
@@ -38,7 +48,7 @@ const cancelled = (signal, label) => fail('HOST_CALL_CANCELLED',
   '被取消的调用结果未知；用 status 查看已确认到的状态，不自动重发。');
 // Observe OFM's existing selector, without changing order, exclusions,
 // credentials, return values or retries. Identities live only in this request's
-// in-memory Set; receipts contain counts and a rotation boolean, never ids.
+// in-memory Set; receipts contain selector counts, never ids or dispatch claims.
 export function observeAccountPool(pool) {
   if (typeof pool?.getAvailableAccount !== 'function') return () => {};
   const shared = pool.getAvailableAccount[POOL_OBSERVER];
@@ -84,6 +94,7 @@ export function normalizeProvider(value) { return value === 'trea' ? 'trae' : va
 export function failureNext(failure) {
   if (!failure) return null;
   const code = failure.code ?? '';
+  if (/ABORTED|CANCELLED|CANCELED/i.test(code)) return '这次调用已取消；用 status 查看已确认的状态，不自动重发。';
   if (/DISCLAIMER|TERMS|ACKNOWLEDG/i.test(code)) return '在 OFM 设置中本人阅读并确认首次使用说明，再重试；插件不会替你接受协议。';
   if (/QUOTA|BILLING/i.test(code) || failure.status === 402) return '在 OFM 查看该账号额度与重置时间，或添加同渠道可用备用账号；不反复新建会话绕过限制。';
   if (/AUTH|CREDENTIAL/i.test(code) || failure.status === 401) return '在 OFM 中重新登录或刷新本人账号授权，再检查其有效性。';
@@ -187,25 +198,60 @@ export function createPolicyStore(file, { onWriteError = () => {} } = {}) {
     while (inFlight) await inFlight;
     if (writeError) throw Object.assign(new Error('onboarding policy could not be persisted'), { code: 'POLICY_UNWRITABLE', cause: writeError });
   }
-  return { read, update, flush };
+  function persistence() {
+    if (inFlight) return { ok: false, status: 'pending' };
+    return writeError ? { ok: false, status: 'failed', code: 'POLICY_UNWRITABLE' } : { ok: true, status: 'confirmed' };
+  }
+  return { read, update, flush, persistence };
 }
 
 export function configuredRoute(policy, sessionId) {
   return policy.sessionRoutes?.[sessionId]?.route ?? policy.route;
 }
 export async function rotationReadiness(pool, route, { signal, timeoutMs = DEFAULT_HOST_TIMEOUT_MS } = {}) {
+  const evidence = { verified: false, exercised: false, selectionObserved: false, physicalRequests: 'unknown' };
   if (route.provider === 'our-free-model' || route.provider === 'our-free-model-region') {
-    return { available: false, exercised: false, reason: 'PUBLIC_POOL_HAS_NO_ACCOUNTS', next: '需要账号轮换时，显式指定已添加至少两个可用账号的同一 OFM 渠道。' };
+    return { ...evidence, status: 'not-applicable', available: false, reason: 'PUBLIC_POOL_HAS_NO_ACCOUNTS', next: '公开池路由不适用账号轮换。' };
   }
-  if (!pool || typeof pool.getAvailableAccount !== 'function') return { available: false, exercised: false, reason: 'OFM_ACCOUNT_POOL_UNAVAILABLE', next: '在 OFM 中检查账号渠道包是否已就绪。' };
+  if (!pool || typeof pool.getAvailableAccount !== 'function') return { ...evidence, status: 'needs-action', available: false, reason: 'OFM_ACCOUNT_POOL_UNAVAILABLE', next: '在 OFM 中检查账号渠道包是否已就绪。' };
   // Use OFM's own selection predicate, including enabled credentials/model
   // rate limits. Never copy returned credentials or account identities to state.
   const first = await guard(() => pool.getAvailableAccount(route.provider, route.model, new Set()), { signal, timeoutMs, label: 'OFM 账号池预检' });
-  if (!first?.entry?.id) return { available: false, exercised: false, reason: 'NO_USABLE_ACCOUNT', next: '在 OFM 中登录并启用本人账号，核对登录有效性及额度。' };
+  if (!first?.entry?.id) return { ...evidence, status: 'needs-action', available: false, reason: 'NO_USABLE_ACCOUNT', next: '在 OFM 中登录并启用本人账号，核对登录有效性及额度。' };
   const second = await guard(() => pool.getAvailableAccount(route.provider, route.model, new Set([first.entry.id])), { signal, timeoutMs, label: 'OFM 账号池预检' });
   return second?.entry?.id && second.entry.id !== first.entry.id
-    ? { available: true, exercised: false, reason: 'OFM_CAN_SELECT_DISTINCT_BACKUP', next: '账号池可选择不同备用账号；实际额度故障切换仍由 OFM 处理，未人为耗尽额度。' }
-    : { available: false, exercised: false, reason: 'SECOND_USABLE_ACCOUNT_REQUIRED', next: '在同一 OFM 渠道添加并启用第二个可用账号；不同渠道各一个账号不等于账号池轮换。' };
+    ? { ...evidence, status: 'ready', available: true, reason: 'OFM_CAN_SELECT_DISTINCT_BACKUP', next: '账号池可选择不同备用账号；真实上游故障切换尚未验证，不人为耗尽额度。' }
+    : { ...evidence, status: 'needs-action', available: false, reason: 'SECOND_USABLE_ACCOUNT_REQUIRED', next: '如需备用轮换，在同一 OFM 渠道添加并启用第二个可用账号；已有账号的路由验证单独报告。' };
+}
+
+// Route completion, selector observation, and durable state are independent
+// facts. No current selector hook proves a physical dispatch or a retry.
+export function onboardingEvidence({ route, receipt, rotation, selected = true,
+  persistence = { ok: true, status: 'confirmed' }, lastFailure, ownFallback = false, available = true } = {}) {
+  const age = Date.now() - Number(receipt?.at);
+  const routed = Boolean(available && selected && route && receipt?.lane === 'ofm' && receipt.outcome === 'completed'
+    && receipt.provider === route.provider && receipt.model === route.model
+    && Number.isFinite(age) && age >= 0 && age < 600000);
+  const selectionObserved = Boolean(routed && receipt.accountPoolObserved && receipt.selectionObserved);
+  rotation = { ...rotation, selectionObserved, verified: false, exercised: false, physicalRequests: 'unknown' };
+  if (rotation.status !== 'not-applicable' && selectionObserved) {
+    rotation.status = 'selection-observed';
+    rotation.reason = 'OFM_DISTINCT_ACCOUNT_SELECTION_OBSERVED';
+    rotation.next = '已观察到选择不同账号；没有上游尝试回执，尚不能验证真实故障切换，不自动重放任务。';
+  }
+  const policyPersistence = { ...persistence };
+  const status = routed && !ownFallback
+    ? policyPersistence.ok ? 'complete' : 'complete-with-warning'
+    : 'needs-verification-or-action';
+  const next = failureNext(lastFailure) ?? (!selected
+    ? '当前选模与接入记录不同；保留当前选择，需要时显式运行 /bfy-ofm onboard 或 switch。'
+    : !routed ? '在当前会话发送一次已授权的普通消息，再运行 /bfy-ofm status 核对实际 OFM DeepSeek 调用。'
+      : !policyPersistence.ok ? '路由已有成功回执，但接入记录尚未确认落盘；检查记录目录后用 status 核对，不重放任务。'
+        : rotation.status === 'not-applicable' ? '当前 OFM DeepSeek 路由已验证；公开池不适用账号轮换。'
+          : rotation.next);
+  return { status, routing: { status: routed ? 'verified' : selected ? 'selected' : 'not-selected', verified: routed },
+    policyPersistence, ofmRoutingConfirmed: routed,
+    ofmAccountPoolConfirmed: Boolean(routed && receipt.accountPoolObserved), rotation, next };
 }
 export function pickExactRoute(catalog, provider, model, current) {
   const hit = routes(catalog, provider).find(route => route.model === model);
@@ -215,8 +261,10 @@ export function pickExactRoute(catalog, provider, model, current) {
 export async function onboard({ catalog, current, provider = 'free', model = '', select, store, pool, sessionId, makeDefault = true, signal, timeoutMs = DEFAULT_HOST_TIMEOUT_MS }) {
   const source = normalizeProvider(provider);
   try {
+    if (signal?.aborted) throw cancelled(signal, '宿主选模');
     const route = model ? pickExactRoute(catalog, source, model, current) : chooseDeepSeek(catalog, source, current);
     const selected = await select(route);
+    if (signal?.aborted) throw cancelled(signal, '宿主选模');
     const actual = selected?.selected ?? selected;
     if (actual?.provider !== route.provider || actual?.model !== route.model
       || (route.reasoningEffort && actual.reasoningEffort !== route.reasoningEffort)) {
@@ -224,29 +272,28 @@ export async function onboard({ catalog, current, provider = 'free', model = '',
     }
     const previous = store.read();
     const fallback = !sessionId || previous.fallback?.sessionId === sessionId ? { active: false } : previous.fallback;
-    const state = store.update({
+    store.update({
       ...(!previous.route || makeDefault ? { provider: source, route } : {}), fallback,
       ...(sessionId ? { sessionRoutes: { ...previous.sessionRoutes, [sessionId]: { provider: source, route } } } : {})
     });
     // The host selection is already installed at this point, so an unwritable
     // policy file is reported instead of turning a confirmed switch into a failure.
-    let persistence;
+    let persistence = { ok: true, status: 'confirmed' };
     try { await store.flush?.(); }
-    catch (error) { persistence = { ok: false, code: error.code ?? 'POLICY_UNWRITABLE' }; }
+    catch (error) { persistence = { ok: false, status: 'failed', code: error.code ?? 'POLICY_UNWRITABLE' }; }
     const rotation = await rotationReadiness(pool, route, { signal, timeoutMs });
+    if (signal?.aborted) throw cancelled(signal, '接入状态核对');
+    // Preflight can wait while another request changes this session's receipt.
+    const state = store.read();
+    if (persistence.ok) persistence = store.persistence?.() ?? persistence;
+    const configured = configuredRoute(state, sessionId);
+    const stillSelected = configured?.provider === route.provider && configured?.model === route.model;
     const receipt = sessionId ? state.receipts?.[sessionId] : state.receipt;
-    const routed = receipt?.provider === route.provider && receipt.model === route.model && receipt.outcome === 'completed' && Date.now() - receipt.at < 600000;
-    const rotationObserved = routed && receipt.accountPoolObserved && receipt.rotationObserved;
-    rotation.verified = Boolean(rotationObserved);
-    rotation.exercised = Boolean(rotationObserved);
-    if (rotationObserved) rotation.reason = 'OFM_ACCOUNT_ROTATION_OBSERVED';
     const lastFailure = sessionId ? state.failures?.[sessionId] : state.failure;
-    return { status: routed && rotation.available && rotationObserved ? 'complete' : 'needs-verification-or-action', notices: NOTICES, lastFailure: lastFailure ?? null,
-      ...(persistence ? { policyPersistence: persistence } : {}),
-      route, modelConfirmed: true, ofmRoutingConfirmed: routed, ofmAccountPoolConfirmed: Boolean(routed && receipt?.accountPoolObserved), automaticOfficialFallback: false, modelRestrictions: false, rotation,
-      usageScope: '宿主路由与 OFM 账号选择；上游物理请求与实际扣费以 OFM/账号账本为准。',
-      next: failureNext(lastFailure) ?? (!routed ? '在当前会话发送一次已授权的普通消息，再运行 /bfy-ofm status 核对实际 OFM DeepSeek 调用。'
-        : rotation.available && !rotationObserved ? '账号池能选择备用，但尚无当前会话的真实轮换证据；OFM 发生切换后再查 status，不人为耗尽配额。' : rotation.next) };
+    return { ...onboardingEvidence({ route, receipt, rotation, persistence, lastFailure, selected: stillSelected }),
+      notices: NOTICES, lastFailure: lastFailure ?? null,
+      route, modelConfirmed: true, automaticOfficialFallback: false, modelRestrictions: false,
+      usageScope: '宿主路由与 OFM 账号选择；上游物理请求与实际扣费以 OFM/账号账本为准。' };
   } catch (error) {
     if (['DEEPSEEK_UNAVAILABLE', 'EFFORT_NOT_PRESERVED', 'SELECTION_UNCONFIRMED'].includes(error.code)) {
       noteFailure(store, error, sessionId);
@@ -255,21 +302,29 @@ export async function onboard({ catalog, current, provider = 'free', model = '',
   }
 }
 export function observeStream(store, { onError = () => {} } = {}) {
+  let owners = observationOwners.get(store);
+  if (!owners) { owners = new Map(); observationOwners.set(store, owners); }
   return (request, next) => {
     // A request the host did not shape as expected must pass through untouched
     // instead of throwing inside the observation generator.
     if (!request || typeof request !== 'object') return next(request);
     return (async function* () {
+      const sessionId = request.sessionId ?? request.conversationId;
+      const observationId = randomUUID();
+      if (typeof sessionId === 'string') owners.set(sessionId, observationId);
       const lane = OFM_PROVIDERS.includes(request.provider) ? 'ofm' : OFFICIAL_PROVIDERS.includes(request.provider) ? 'official' : 'other';
       const trace = { provider: request.provider, model: request.model, accounts: new Set() };
       function record(outcome, failure) {
+        // A superseded stream may still finish, but it cannot replace the newer
+        // request's pending/failure evidence with a late success (or vice versa).
+        if (typeof sessionId === 'string' && owners.get(sessionId) !== observationId) return;
         try {
-          const row = { provider: request.provider, model: request.model, lane, at: Date.now(), outcome, physicalRequests: 'unknown',
-            accountPoolObserved: trace.accounts.size > 0, distinctAccounts: trace.accounts.size, rotationObserved: trace.accounts.size > 1 };
+          const row = { observationId, provider: request.provider, model: request.model, lane, at: Date.now(), outcome, physicalRequests: 'unknown',
+            accountPoolObserved: trace.accounts.size > 0, distinctAccounts: trace.accounts.size,
+            selectionObserved: trace.accounts.size > 1, rotationObserved: false };
           const state = store.read();
           const receipts = { ...state.receipts };
           const failures = { ...state.failures };
-          const sessionId = request.sessionId ?? request.conversationId;
           if (typeof sessionId === 'string') receipts[sessionId] = row;
           if (failure && lane === 'ofm' && sessionId) failures[sessionId] = { code: String(failure.code ?? 'OFM_REQUEST_FAILED'), status: Number(failure.status) || 0, at: row.at };
           else if (outcome === 'completed' && lane === 'ofm' && sessionId) delete failures[sessionId];
@@ -291,13 +346,21 @@ export function observeStream(store, { onError = () => {} } = {}) {
         for await (const chunk of scopedStream) {
           if (chunk.type === 'finish') {
             finished = true;
-            const failed = ['error', 'aborted'].includes(chunk.reason?.kind);
-            record(failed ? 'failed' : 'completed', failed ? chunk.reason.failure : undefined);
+            const aborted = request.signal?.aborted || chunk.reason?.kind === 'aborted';
+            const failed = aborted || chunk.reason?.kind === 'error';
+            record(failed ? 'failed' : 'completed', aborted ? { code: 'ABORTED' } : failed ? chunk.reason.failure : undefined);
           }
           yield chunk;
         }
-      } catch (error) { record('failed', error); finished = true; throw error; }
-      finally { if (!finished) record('unknown'); }
+      } catch (error) {
+        record('failed', request.signal?.aborted ? { code: 'ABORTED' } : error);
+        finished = true;
+        throw error;
+      }
+      finally {
+        if (!finished) record('unknown');
+        if (typeof sessionId === 'string' && owners.get(sessionId) === observationId) owners.delete(sessionId);
+      }
     })();
   };
 }

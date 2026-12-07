@@ -1,8 +1,10 @@
 # Only rows owned by this bundle. A third-party plugin must never be inserted
 # from here: a bare package name also carries that plugin's browser half, and a
 # second copy of it can abort the whole desktop boot (docs/crash-investigation-0.3.1.md).
-# OFM is detected at runtime and installed by the user through the host's plugin manager.
+# The account engine runs in this bundle's isolated worker; OFM is not required.
+# 本行的 name 必须是裸包名：浏览器半身（dsh.client 声明）只绑定在裸包名行上，
+# 子路径行不携带半身（0.3.4 反代设置页依赖此行为；裸行携带的是本插件自己的半身）。
 - insert:
     - id: baifanyu-ofm
-      name: baifanyu-ofm/plugin
+      name: 'baifanyu-ofm'
       config: {}

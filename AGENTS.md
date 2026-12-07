@@ -1,21 +1,17 @@
-# 完成使用者的 OFM 接入
+# 白饭鱼插件维护约定
 
-使用者要求保持 DS、将大肥鱼消耗转到 OFM 时，优先调用已装载插件的 bfy_ofm_onboard 工具或 /bfy-ofm onboard；阅读 README 与 docs/deepseek-onboarding.md。不要再从旧示例现场编写客户端、静默降思考档位或增加其他模型。
+当前目标：普通养鱼人安装白饭鱼即可连接自己的账号并调用模型；不依赖 OFM 安装，不要求填写官方 API Key。默认入口是「账号 Router → 路由 → 接入」，匿名免费池退出主流程。
 
-1. 确认正在使用的 DSH 是桌面端还是纯 web、实际端口和 DSH_HOME。复用当前应用上下文；仍缺失时只询问该项，不扫描其他 profile 的凭据。
-2. 运行 npm ci --ignore-scripts，再运行 node bin/bfy-ofm.mjs doctor。访问本机登录会话须有明确授权；已有授权时用 --use-local-session 和确切 --dsh-home，或用户已配置的 DSH_AUTH_COOKIE / DSH_LAUNCH_TOKEN，不打印密钥。
-3. 缺 OFM 时，按其官方仓库当前说明选择当前宿主的安装方式。桌面 profile 由应用插件管理器管理。涉及安装、宿主配置或登录时遵守本轮授权；仅暂停缺授权的步骤，继续其他检查，不安装来源不明的同名 npm 包。
-4. 默认 onboard free，接入时先选择可确认的 DeepSeek 公开模型并保留当前显式档位。说明免费池无门槛但不稳定，且没有账号轮换；推荐本人已有渠道，指定 onboard qoder/qodercn/trae。账号不足时说明需同渠道至少两个可用账号，不注册或导入他人账号，不把预检当成真实切换。
-5. 本插件不携带也不挂载 OFM 副本：cordis.patch.yml 只允许插入 baifanyu-ofm 自己的子路径行，按裸包名插入第三方插件会连带注册它的浏览器半身，可能让桌面端启动直接终止。OFM 一律由宿主的插件管理器按上游官方说明安装（npm 裸名 `dsh-our-free-model` 不是上游制品），插件只按能力检测。遵守宿主安装机制与供应链等待期；不直接改 loader/profile 文件或 minimumReleaseAgeExclude。桌面端通过应用管理器装载。
-6. 获得短模型调用授权后执行 smoke --allow-model-call。已授权明确次数时不重复询问，严格记录提交次数；预检和订阅失败尚未提交，提交回执不明则算一次可能提交。
-7. 以当前会话的 DS 选择、OFM 宿主调用/账号选择回执及实际轮换观察分别验收；未满足时给原因和下一步，不把物理请求数或金额猜成事实。旧 smoke 只证明一个独立文本任务，不能替代原会话和账号池验收。unknown 不自动重发。
+- 原生 provider 只登记 `baifanyu`，不接管其它 provider，不修改既有聊天选模。
+- `src/accounts/engine.js` 管理独立 Worker；成熟渠道源码和隔离适配在 `third_party/channel-engine/`，固定提交和许可证见 PROVENANCE.json。不得把 OFM 整个插件挂进宿主，也不得重新接回 `/api/channel-pack` 或 OFM 本机网关。
+- 账号引擎的管理 RPC、模型目录、选号、续期、推理属于同一个实例。DSH 原生模型与托管 HTTP 出口共用 `runtime`；普通模型也不得绕过它。
+- 凭据只经宿主 credentials records 保存。key 为 `baifanyu-channel/credential-<sha256>`，record 为 `{kind:'api-key',key:<secret>}`；两段均符合小写连字符语法。不要向 refs/env 接口写 slash 引用。不要读、复制或迁移 OFM 凭据。
+- profile 状态目录独立，首次仅迁移旧白饭鱼 `baifanyu-account/*` 自有记录；记录完成标记，避免已删除账号重启复活。损坏状态不得静默覆盖。
+- 引擎的内置账号轮换/认证刷新沿用渠道实现；模型降级由白饭鱼路由层处理。已交付文本、思考或工具调用后不得重放；取消必须等 Worker 收尾确认，无法确认则停止切换。不要把「取消 promise」当成上游已停止。
+- 思考档位须真实传递。模型不能精确表达指定档位时明确失败，禁止静默映射、降档或丢弃。图片与工具结果不能静默变成 JSON 文本。
+- 模型能力未知则保留未知；不把默认 max tokens 宣称为最大输出限制。
+- 安装副本通过宿主工作区 `scripts/deploy-bfy-plugin.ps1` 同步并核对哈希。保护其它未提交工作、运行数据与根目录 vendor。
+- 改动后运行适当回归及 `npm run demo`；引擎改动核对来源完整性。离线测试、安装副本一致、宿主装载、真人授权和真实推理分别记录。
+- 不提交配置、账号索引、凭据、日志、聊天、日记或身份资料。真实调用与重启遵守已有具体授权；正式发布和对外发送另需明确授权。
 
-官方兜底默认关闭。先向用户说明触发原因和会消耗官方余额/套餐/API 费用，只有明确同意后才能执行人工 fallback --confirm-official-billing。工具不提供让 Agent 自行批准费用的参数。重新 onboard 关闭兜底。
-
-交付时说明所用渠道、验证范围和下一条可使用命令，不把通过扩展为永久免费、长期稳定或完整 QQ/记忆系统已安装。
-
-开发时保留核心接口，运行 npm test 与 npm run demo；真实验证需要授权。只提交公开源码、文档和合成测试，不提交配置、state、日志、会话内容、凭据或作者目录。用 npm pack --dry-run 检查 CLI 与 bundle 的发布清单。
-
-0.3.1：免费池只是接入默认值，不是模型允许列表。不得拦截或覆盖用户手动选择、qq-bridge 的选择或其他模型调用；安装、创建和恢复聊天不触发自动改选。主要在 SnowLuma + qq-bridge 的实际 DSH Web profile 验证，不能用桌面端结果代替。
-
-0.3.2：任何进入模型调用链路的代码都不得做同步磁盘 I/O；对宿主接口（目录、选模、账号池、OFM 设置）的等待必须带本地上限并透传取消信号，结果未知时报告为未确认，不宣称完成，也不让回合无限等待。
+`onboard`、`switch`、`fallback` 等旧 OFM 命令仍是显式历史兼容接口，不能作为新版独立账号引擎的安装指南或默认推荐。普通用户使用账号页和白饭鱼模型选择器。

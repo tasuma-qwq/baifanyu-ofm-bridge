@@ -1,8 +1,10 @@
+> 0.4.0-beta.6：默认使用白饭鱼独立账号引擎，无需 OFM。新安装与账号主流程以 README.md 和 independent-engine.md 为准；下文保留的 OFM/免费池/CLI 内容为历史兼容说明。托管出口已支持 Chat、Responses、Anthropic 三协议。
+
 0.3.1 当前行为以 [接入说明](deepseek-onboarding.md) 为准：默认免费池，不限制手动或桥接选模。以下旧版接口说明用于兼容参考。
 
 # 接入自己的 DSH
 
-本文保留 0.2.0 的低层接口与独立文本验证说明。0.3.0的默认入口、全 profile 路由守卫、原档位保持和验收判据，以 [DeepSeek 一句话接入契约](deepseek-onboarding.md) 为准。新流程使用 onboard，不能用旧 smoke 的独立新会话代替原会话验收。
+本文保留 0.2.0 的低层接口与独立文本验证说明。当前默认入口、原档位保持和验收判据，以 [DeepSeek 一句话接入契约](deepseek-onboarding.md) 为准；0.3.0 的全 profile 路由守卫已在 0.3.1 移除。新流程使用 onboard，不能用旧 smoke 的独立新会话代替原会话验收。
 
 v0.2.0 提供原生 bundle 和完整单回合入口，要求正常运行的 DSH 及已安装的 OFM。首次配置默认使用免费公开池，不需要添加账号。公开池受限与账号配置见 public-pool-and-accounts.md。
 
@@ -59,18 +61,19 @@ node bin/bfy-ofm.mjs status
 
 ## 故障和恢复
 
-- 提交前选模失败：冷却失败渠道，最多选择一次备用，不增加允许集之外的渠道。
+- 提交前选模发生可归因的渠道故障：冷却失败渠道，最多选择一次备用，不增加允许集之外的渠道。用户取消、RUN_TIMEOUT 与明确请求类错误不冷却、不因此切换备用。
 - 提交后不自动重放：包括断线、超时、工具调用或接收回执未知。HTTP 错误不证明上游没有接受请求。
 - state/<runId>.json 只记路由和状态；pending 在 status 中显示 unknown，保留供核对，不视为可以自动重试的队列。
 - writer.lock 限制单进程写入。异常退出后，核对 PID 确已退出再移走锁；保留 unknown 记录，核对 DSH 会话后才决定是否重发。
 - setup 内容相同可重复执行；已有不同配置时返回 CONFIG_EXISTS，不覆盖。使用新 --config 路径或人工合并。
-- CLI 选模暂时触及 DSH 的新会话默认选择；结束时仅在默认值仍与本次选择一致时恢复之前的值，保留其他使用者的新选择。恢复不确认会留下 .cleanup.json。成功会话归档，未知会话保留检查。
+- CLI 选模暂时触及 DSH 的新会话默认选择；结束时仅在读取到的默认值仍与本次选择一致时恢复之前的值。读取前已生效的不同选择会保留；宿主没有原子条件写入接口，读取与恢复之间的并发修改仍有竞争窗口。恢复、停止或归档不确认会留下 .cleanup.json。成功会话归档，未知会话保留检查。
+- timeoutMs 是准备与推理的共用异步等待预算，不只限制提交后的模型等待。收尾另有最多 min(1000, timeoutMs) 毫秒的共用短预算；结果的 cleanup.status 区分 completed 与 unknown。session/create 回执超时即使没有 sessionId，也保留 sessionCreation=unconfirmed 和 SESSION_CREATE_UNCONFIRMED，不自动重建。
 - 空工作目录保留，因为 DSH 仍引用它；不删除用户工作区。
 
 CN dfmodel 只有核实权益并提供未来 --cn-until 才进入生成配置。修改日期不会延长上游权益，也不能证明免费。
 
 ## 复用核心
 
-`baifanyu-ofm/client` 导出 DshClient；`baifanyu-ofm/runner` 导出 runOneTurn，参数包括 client、config、stateDir、prompt、timeoutMs。根入口仍保留原来的核心函数。npm 包名已改为 baifanyu-ofm；已安装早期 baifanyu-ofm-bridge 源码包时，先通过宿主卸载旧包，避免同时注册 /bfy-ofm。
+`baifanyu-ofm/dsh-client` 导出 DshClient；`baifanyu-ofm/runner` 导出 runOneTurn，参数包括 client、config、stateDir、prompt、timeoutMs。根入口仍保留原来的核心函数。`baifanyu-ofm/client` 自 0.3.4 起按宿主约定指向浏览器半身 client.js（设置页 bundle），原 DshClient 用途改走 `baifanyu-ofm/dsh-client`。npm 包名已改为 baifanyu-ofm；已安装早期 baifanyu-ofm-bridge 源码包时，先通过宿主卸载旧包，避免同时注册 /bfy-ofm。
 
-selectSessionRoute 只选模，runLaneAttempts 只限制次数。完整工具 Agent 仍须提供行动权限、回执和取消核对；mayReplayTurn 的未知值保持未知。看门狗支持 data.callId、data.toolCallId、data.message.toolCallId、data.message.source.callId；审批恢复由宿主传入 question/resolved 或 approval/resolved。
+selectSessionRoute 只选模，runLaneAttempts 只限制次数。DshClient 的 authenticate/catalog/RPC/follow 和路由选择支持可选 signal；用户取消保持 ABORTED，整体工作预算为 RUN_TIMEOUT，请求自身超时为 TIMEOUT。完整工具 Agent 仍须提供行动权限、回执和取消核对；mayReplayTurn 拒绝取消，其他未知值保持未知。看门狗支持 data.callId、data.toolCallId、data.message.toolCallId、data.message.source.callId；审批恢复由宿主传入 question/resolved 或 approval/resolved。

@@ -34,7 +34,9 @@ try {
   console.log('5. 模拟完成 → 本地只记渠道、任务、状态；不记正文或账号密钥');
   const safe = mayReplayTurn({ error, cancelConfirmed: true, hadToolCall: false, externalActionState: 'none' });
   const unknown = mayReplayTurn({ error, cancelConfirmed: true, hadToolCall: true, externalActionState: 'unknown' });
-  console.log(`6. 取消已确认且没有行动 → 可重试：${safe}`);
+  const userCancelled = mayReplayTurn({ error: { code: 'ABORTED' }, cancelConfirmed: true, hadToolCall: false, externalActionState: 'none' });
+  console.log(`6. 渠道故障，旧回合停止已确认且没有行动 → 可重试：${safe}`);
+  console.log(`   用户主动取消 → 可重试：${userCancelled}`);
   console.log(`   工具已调用、发出结果未知 → 可重试：${unknown}`);
   console.log('\n模型换了，长期记忆仍由原来的存储层管理。');
   console.log('本演示不包含记忆系统，也不证明当前渠道免费或可用。');

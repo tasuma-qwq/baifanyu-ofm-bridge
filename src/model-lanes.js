@@ -163,7 +163,10 @@ export function createLaneLedger({ file, now = Date.now, policy = () => ({}), lo
       const shifted = new Date(now() + 8 * 3600000);
       retryAt = Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate()+1)-8*3600000;
     }
-    lanes[key] = { kind, reason: String(reason).slice(0, 300), retryAt, failedAt: now() };
+    const existing = lanes[key];
+    if (!Number.isFinite(Number(existing?.retryAt)) || Number(existing.retryAt) <= now() || retryAt > Number(existing.retryAt)) {
+      lanes[key] = { kind, reason: String(reason).slice(0, 300), retryAt, failedAt: now() };
+    }
     prune();
     save();
   }
@@ -215,10 +218,14 @@ export function classifyLaneFailure(error) {
   const status = Number(error?.status) || 0;
   const code = String(error?.code ?? '');
   const message = String(error?.message ?? error ?? '');
-  if (/daily.*(?:limit|quota|count)|(?:limit|quota).*daily|billing.*count.*exceed|今日.*(?:用尽|上限)|每日.*(?:额度|次数).*(?:用尽|上限)/i.test(message)) return {kind:'daily-quota',ms:AUTH_QUOTA_COOLDOWN_MS,reason:message};
-  if (status === 402 || /QUOTA/i.test(code)) return { kind: 'quota', ms: AUTH_QUOTA_COOLDOWN_MS, reason: message || '额度不足（402）' };
+  if (['ABORTED', 'CANCELLED', 'CANCELED', 'ERR_CANCELED', 'ERR_ABORTED', 'HOST_CALL_CANCELLED', 'RUN_TIMEOUT'].includes(code.toUpperCase()) || error?.name === 'AbortError') return null;
+  if (error?.scope === 'host') return null;
   if (status === 401 || ['AUTHENTICATION', 'UNAUTHORIZED'].includes(code)) return { kind: 'auth', ms: AUTH_QUOTA_COOLDOWN_MS, reason: message || '认证失败（401）' };
+  if (status === 402 || /QUOTA/i.test(code)) return { kind: 'quota', ms: AUTH_QUOTA_COOLDOWN_MS, reason: message || '额度不足（402）' };
   if (status === 429 || code === 'RATE_LIMIT') return {kind:'rate-limit',ms:60000,reason:message||'请求限频'};
+  if (status >= 500) return { kind: 'transport', ms: TRANSPORT_COOLDOWN_MS, reason: message || `上游 ${status}` };
+  if (status >= 400 && status < 500) return null;
+  if (/daily.*(?:limit|quota|count)|(?:limit|quota).*daily|billing.*count.*exceed|今日.*(?:用尽|上限)|每日.*(?:额度|次数).*(?:用尽|上限)/i.test(message)) return {kind:'daily-quota',ms:AUTH_QUOTA_COOLDOWN_MS,reason:message};
   if (['TRANSPORT','TIMEOUT','SERVER','EMPTY_RESPONSE','TURN_STALL'].includes(code)) return {kind:'transport',ms:TRANSPORT_COOLDOWN_MS,reason:message||code};
   if (['session/model-unavailable', 'session/model-not-found'].includes(code)) return { kind: 'route', ms: ROUTE_COOLDOWN_MS, reason: message };
   if (/unknown (?:model|provider)|no route|invalid model|model .*disabled|disabled model/i.test(message)) return { kind: 'route', ms: ROUTE_COOLDOWN_MS, reason: message };

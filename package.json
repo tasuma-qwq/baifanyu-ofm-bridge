@@ -1,7 +1,7 @@
 {
   "name": "baifanyu-ofm",
-  "version": "0.3.3",
-  "description": "白饭鱼 OFM：DeepSeek 一句话接入、原思考档位保持与账号轮换回执，不限制手动选模",
+  "version": "0.4.0-beta.6",
+  "description": "白饭鱼账号 Router：账号连接、余额与模型管理，一键接入本机反代",
   "type": "module",
   "license": "MIT",
   "publishConfig": {
@@ -19,11 +19,14 @@
   "files": [
     "bin",
     "src",
+    "client.js",
     "docs/architecture.md",
     "docs/integration.md",
     "docs/deepseek-onboarding.md",
     "docs/public-pool-and-accounts.md",
     "docs/validation.md",
+    "docs/reverse-proxy.md",
+    "docs/proxy-page.md",
     "docs/marketplace.md",
     "docs/provenance.json",
     "docs/memory-preview.md",
@@ -35,7 +38,8 @@
     "README.md",
     "AGENTS.md",
     "LICENSE",
-    "NOTICE.md"
+    "NOTICE.md",
+    "docs/independent-engine.md"
   ],
   "engines": {
     "node": "^22.19.0 || >=24.0.0",
@@ -47,8 +51,21 @@
     "./turn-stall-guard": "./src/turn-stall-guard.js",
     "./inference-audit": "./src/inference-audit.js",
     "./plugin": "./src/plugin.js",
-    "./client": "./src/dsh-client.js",
-    "./runner": "./src/runner.js"
+    "./client": "./client.js",
+    "./dsh-client": "./src/dsh-client.js",
+    "./proxy-page-api": "./src/proxy-page-api.js",
+    "./reverse-proxy": "./src/reverse-proxy.js",
+    "./runner": "./src/runner.js",
+    "./accounts/store": "./src/accounts/store.js",
+    "./accounts/login-flows": "./src/accounts/login-flows.js",
+    "./channels/registry": "./src/channels/registry.js",
+    "./channels/qoder": "./src/channels/qoder.js",
+    "./channels": "./src/channels/index.js",
+    "./channels/trae": "./src/channels/trae.js",
+    "./runtime": "./src/runtime/index.js",
+    "./runtime/transports": "./src/runtime/transports.js",
+    "./runtime/sse": "./src/runtime/sse.js",
+    "./dsh-adapter": "./src/dsh-adapter.js"
   },
   "scripts": {
     "test": "node --test test/*.test.js",
@@ -56,7 +73,9 @@
     "demo": "node examples/offline-demo.mjs",
     "doctor": "node bin/bfy-ofm.mjs doctor",
     "setup": "node bin/bfy-ofm.mjs setup",
-    "smoke": "node bin/bfy-ofm.mjs smoke"
+    "smoke": "node bin/bfy-ofm.mjs smoke",
+    "serve": "node bin/bfy-ofm.mjs serve",
+    "check:engine": "node third_party/channel-engine/rebuild.mjs --check"
   },
   "dependencies": {
     "ws": "8.22.0",
@@ -65,6 +84,10 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": []
     }
   },
   "keywords": [

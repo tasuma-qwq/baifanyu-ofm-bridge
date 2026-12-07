@@ -1,3 +1,5 @@
+> 0.4.0-beta.6：默认使用白饭鱼独立账号引擎，无需 OFM。新安装与账号主流程以 README.md 和 independent-engine.md 为准；下文保留的 OFM/免费池/CLI 内容为历史兼容说明。托管出口已支持 Chat、Responses、Anthropic 三协议。
+
 # 接入行为（0.3.3）
 
 主要场景为 SnowLuma + qq-bridge + DSH Web。安装在桥接实际连接的 web profile 中，核对该实例的端口和 DSH_HOME。
@@ -28,11 +30,11 @@ llm/stream 中间件只观察已发生的路由及完成状态，不拒绝、替
 
 ## 宿主调用的时限与取消
 
-宿主接口本身不带超时，且内核的工具超时策略只在工具主动配合取消时才生效。因此本插件对每一次宿主往返（目录读取、选模、账号池预检、OFM 设置接口）都设了默认 15 秒的本地上限，并透传命令与工具调用的取消信号：超时报 HOST_CALL_STALLED、取消报 HOST_CALL_CANCELLED，回合立即得到可读的结果，而不是等一个永不返回的调用把会话挂死。上限可用 hostTimeoutMs 调整；被中断的调用结果未知，插件一律不当作已完成。
+宿主接口本身不带超时，且内核的工具超时策略只在工具主动配合取消时才生效。因此本插件对每一次宿主往返（目录读取、选模、账号池预检、OFM 设置接口）都设了默认 15 秒的本地上限：超时报 HOST_CALL_STALLED、取消报 HOST_CALL_CANCELLED。已取消的操作不会启动；启动前到达的取消也会再次检查。可取消的网络请求接收组合信号，不支持取消的宿主原生接口只能停止等待，不能据此证明动作已停止。上限可用 hostTimeoutMs 调整；迟到或中断的结果不当作接入完成，也不自动重发。
 
-账号备用检查使用 OFM 原有 getAvailableAccount 排除首账号后检查备用；实际模型调用中记录不同选号的数量及切换布尔值，不保存账号标识或凭据，不改变 OFM 的选号结果。预检不算实际切换。
+账号备用检查使用 OFM 原有 getAvailableAccount 排除首账号后检查备用；实际模型调用中只记录不同选号的数量与 selectionObserved，不保存账号标识或凭据，不改变 OFM 的选号结果。预检不算实际切换，同一模型流内选择过两个账号也不等于已向它们实际发送请求。当前没有上游物理 attempt 回执，rotation.verified / exercised 保持 false。
 
-公开池没有账号，账号轮换不适用。两个可用账号只证明有备用，真实额度故障切换需另有实际回执。宿主提交可能对应多次上游恢复，物理请求数和实际扣费不从回执推断。
+公开池没有账号，账号轮换显示 not-applicable；当前所选路由有近期成功 OFM 回执时可以 complete，不要求添加账号。账号渠道分别报告备用就绪与选择观察，真实额度故障切换需另有实际回执。routing.status 区分 selected / verified / not-selected；policyPersistence.status 区分 confirmed / pending / failed，路由完成但记录未确认时为 complete-with-warning。宿主提交可能对应多次上游恢复，物理请求数和实际扣费不从回执推断。
 
 ## 升级
 

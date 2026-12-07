@@ -1,62 +1,39 @@
-# 白饭鱼 OFM · Web 接入
+# 白饭鱼 · 账号反代
 
-默认先选 DeepSeek 免费池，也可以显式选择本人已有的 OFM 账号。插件负责接入和查看调用、账号轮换回执；你在 DSH 中手动选择的模型，以及 qq-bridge 自己的选模继续正常生效。
+本地试用版 **0.4.0-beta.6**：独立账号引擎已接入，无需安装 OFM，无需填写官方 API Key。安装本插件，连接自己的渠道账号，在大肥鱼模型选择器里选择「白饭鱼」即可使用。
 
-**0.3.2 修复 0.3.1 的启动级崩溃与会话挂死。** 不再把上游 OFM 作为依赖插入自己的装载行（那一行会连带注册第二份 OFM 浏览器半身，可能让桌面端启动审计直接终止），也不再让模型调用链路做同步磁盘写入；所有宿主往返都带上限并可被取消。**0.3.3 把接入引导整理成三条车道（免费池 → EAC → 本人账号），并新增显式切换渠道的 `bfy_ofm_switch` 工具与 `/bfy-ofm switch` 命令。** 0.3.1 已修复 0.3.0 的全局拦截问题：已移除模型拒绝逻辑及聊天创建/恢复时的自动改选，免费池是默认入口，不是只能使用的模型。
+## 三步开始
 
-## 主要面向 Web + SnowLuma + qq-bridge
+1. 在实际使用的 DSH Web 或桌面端安装白饭鱼插件。当前独立版本仅提供本地候选包，尚未发布到 npm；旧版 `0.3.3` 不包含独立引擎。
+2. 打开 **设置 → 白饭鱼反代 → 账号 Router**，选一个本人已有账号的渠道，点击「连接」，在授权页完成登录。授权过程支持刷新页面恢复和主动取消，无需手工复制凭据。
+3. 在模型选择器里选择 **白饭鱼** 下的账号模型。需要备用时，在「路由」页建立降级链，之后始终选择同一个链路模型。
 
-```text
-QQ ↔ SnowLuma ↔ qq-bridge ↔ DSH Web ↔ OFM
-```
+十个渠道：LobsterAI、Qoder、Qoder 中国版、TRAE、Cline、Loomy、Raccoon、MiniMax Code、ZCode、Gemini。账号页按需展开，支持搜索、改名、排序、冷却查看与重测、余额、领取、逐渠道自动签到结果、续期、测试、停用、移除和模型开关；Loomy 可锁定永久积分。扫码、手机号、设备码、浏览器回调等流程由插件自己的渠道引擎完成。
 
-把本插件安装到 **qq-bridge 实际连接的 DSH Web profile**，并使用该实例的 DSH_HOME 和端口。SnowLuma 负责 QQ 接线，qq-bridge 负责把消息交给 DSH；本插件不接管它们的消息、账号登录、人格或记忆。
+「零 API 消耗」指本插件的账号入口不使用官方 API Key 或官方 API 余额；渠道自己的账号积分、套餐、订阅和限制仍然适用，不保证所有模型永久免费。匿名免费池不在默认入口中，也不会偷偷切换到官方计费渠道。
 
-先安装 OFM 本身，再装本插件。OFM 由 [Ebony-Vinyl/dsh-our-free-model](https://github.com/Ebony-Vinyl/dsh-our-free-model) 维护，请按其仓库当前的说明装载官方制品（注意 npm 上的裸名 `dsh-our-free-model` 不是该仓库发布的）；桌面端用应用内插件管理器。本插件不会再替你挂一份 OFM。
+## 本机其他软件接入
 
-```sh
-dsh plugin --profile web add baifanyu-ofm@0.3.3
-```
+打开「接入」，点击「启用账号反代」，复制实际地址、访问 Key 和模型 ID。使用 **OpenAI Chat Completions** 协议。仅监听本机回环地址；端口被占用时自动分配空闲端口。原生调用、普通模型反代和降级链共用白饭鱼运行核心。反代启停状态会保存，开启后随宿主启动自动恢复。用量与状态页显示本次启动的请求、耗时、上报 Token 与最近诊断，不保存对话正文。
 
-遵守宿主正常安装、加载与供应链等待期。安装后在对应 DSH Web 会话说：
+托管出口支持 Chat Completions、Responses 与 Anthropic Messages（含流式和工具）；不提供服务器端响应会话存储。旧的独立 CLI `serve` 是显式网关兼容工具，不是账号引擎入口；不要用旧版 OFM 安装教程配置本版。
 
-> 帮大肥鱼接入 OFM，默认先走 DeepSeek 免费池，保持当前思考档位，并检查账号轮换。
+## 数据与隔离
 
-模型可调用 `bfy_ofm_onboard`；用户点名换渠道时可调用 `bfy_ofm_switch`。也可直接运行无需模型推理的命令：
+只注册 `baifanyu` provider，不覆盖宿主或其它插件的模型，不改已有聊天的模型选择。每个 profile 的账号索引、模型开关、冷却和签到状态独立；凭据只存宿主 credentials 的 `baifanyu-channel/*` records，不在插件目录写明文凭据文件。旧白饭鱼自己保存的账号首次装载时迁移；不读取或迁移 OFM 的账号和凭据。迁移完成后删除账号不会在重启时复活。
 
-```text
-/bfy-ofm onboard
-/bfy-ofm onboard qodercn
-/bfy-ofm onboard trae
-/bfy-ofm switch trae
-/bfy-ofm switch qodercn/dfmodel
-/bfy-ofm status
-```
+退出或停用插件会停止本插件的网关、账号引擎及授权流程。回滚须保留已有账号数据，不能回退渠道已经轮换过的 token。
 
-onboard 不指定来源时选免费池；指定渠道时选该渠道的 DeepSeek。switch 只执行用户点名的切换，保留原思考档位；EAC 不是可切换车道（GitHub 授权后即目录普通条目）。目标不支持原思考档位时给出原因，不擅自调低。DSH 保存这次显式选模作为默认值；之后的手动选模和桥接选模不受限制，不会被本插件改回免费池。
+## 无模型调用的状态查询
 
-免费池无账号门槛，但可能限流、拥堵或不可用。需要账号池时，在 OFM 中添加并授权本人已有的 qoder、qodercn、trae 等账号，再显式指定渠道；同一渠道至少两个可用账号才能检查备用。公开池没有可轮换的账号。
+在 DSH 中使用 `/bfy-account status` 查看账号和目录状态，`/bfy-account models` 查看原生模型 ID。旧 `/bfy-ofm` 与 bfy_ofm_* 工具为历史 OFM 专用接口，不是本版独立账号引导。
 
-## 默认接入与手动选择
+## 当前验证范围
 
-接入流程默认使用 OFM，不会在免费池失败后自动选择官方计费渠道。用户仍可在 DSH 中手动选择官方、其他 OFM 模型、自定义模型或聚合模型；本插件不拦截这些调用。
+TRAE 已在 Web 与桌面两端完成官方授权、独立凭据保存及真实原生会话调用；桌面完整工具定义的兼容问题已修复。Qoder 中国版的独立原生协议也已真实返回回答；独立进程禁用本机 HTTP 后，原生适配器也调用成功。设备码授权、凭据归属、模型开关、工具、取消、重启恢复、HTTP 出口等另有本机模拟协议测试。
 
-需要插件协助切回官方时，先了解其余额、套餐或 API 费用，再显式确认：
+十渠道实现来自固定版本的 OFM 开源账号引擎；没有逐家使用真人账号完成全部短信、扫码、验证码和续期分支。实现已接入与真人验收通过是不同状态，详见 [独立引擎说明](docs/independent-engine.md)。
 
-```text
-/bfy-ofm fallback --confirm-official-billing
-```
+源码来源、许可证、固定提交、局部适配和复现方法见 [引擎来源](third_party/channel-engine/PROVENANCE.json)、[NOTICE](NOTICE.md)。历史兼容说明保存在 `docs/legacy/`，不作为本版安装步骤。
 
-这只是插件提供的便捷切换流程，不是对宿主选模的权限限制。
-
-## 证据与轮换
-
-status 分别报告当前模型、OFM 实际调用、账号池备用预检和真实切换观察。预检不等于发生过切换；一次成功也不保证长期可用。账号调度、冷却与恢复仍由 OFM 管理。本插件只保存路由与回执，不保存提示词、回复正文、账号标识或凭据；观察记录出错也不会阻止模型调用。
-
-OFM 是前置条件，不是本插件的依赖：0.3.2 起不再携带或挂载上游 OFM 副本，改为按能力检测（账号池服务或 OFM 模型路由存在）。缺少 OFM 时 onboard 与 status 返回 OFM_NOT_MOUNTED 并给出安装入口，不改动你的 profile 配置。桌面端使用应用插件管理器安装，作为补充支持场景。其他机器人框架尚未单独验收。OFM 内有三条接入车道——免费公开池（Kilo 免密，onboard 默认）、EAC 协付池（GitHub 登录并 star 上游仓库解锁，仅桌面端可见）、十个本人账号渠道（qoder/qodercn/trae/zcode/gemini/cline/loomy/raccoon/lobsterai/minimax）——各自的接入方式、可用模型与局限见[池子与账号](docs/public-pool-and-accounts.md)。
-
-[接入说明](docs/deepseek-onboarding.md) · [验证记录](docs/validation.md) · [账号配置](docs/public-pool-and-accounts.md) · [与上游 OFM 的契约检修](docs/one-line-onboarding.md) · [0.3.1 崩溃与挂死调研](docs/crash-investigation-0.3.1.md)
-
-## 来源与许可
-
-OFM 属于 [Ebony-Vinyl/dsh-our-free-model](https://github.com/Ebony-Vinyl/dsh-our-free-model)。[qq-bridge](https://github.com/Derpyu520/qq-bridge) 与 [SnowLuma](https://github.com/SnowLuma/SnowLuma) 各自维护。本项目提供模型接入，不提供账号或完整 QQ bot。MIT；来源与保留声明见 LICENSE、NOTICE.md 和 third_party/qq-bridge-LICENSE。
+开发检查：`npm test`、`npm run demo`、`node third_party/channel-engine/rebuild.mjs --check`。正式发布、git commit、npm publish 仍需维护者明确授权。

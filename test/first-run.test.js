@@ -99,15 +99,15 @@ test('remote hosts and URLs containing secrets are rejected before authenticatio
     assert.throws(() => localBase(url));
   }
 });
-test('default setup selects public pool only, excluding accounts, EAC prefixes and editable combos', () => {
+test('default setup requires an explicit account route instead of silently selecting a public pool', () => {
   const mixed = { groups: [
     { id: 'trae', models: [{ id: 'deepseek-v4.1-flash' }] },
     { id: 'our-free-model', models: ['combo:recommended-free', 'opencode/deepseek-v4.1-flash-free', 'deepseek-v4.1-flash-free', 'glm-5.3-flash-free'].map(id => ({ id })) }
   ] };
   assert.deepEqual(publicPoolLanes(mixed), ['our-free-model/deepseek-v4.1-flash-free']);
-  assert.deepEqual(makeConfiguration(mixed).dsh.allowedProviders, ['our-free-model']);
-  assert.equal(makeConfiguration(mixed).dsh.reasoningEffort, 'preserve');
-  assert.throws(() => makeConfiguration({ groups: [{ id: 'trae', models: [{ id: 'deepseek-v4.1-flash' }] }] }), { code: 'PUBLIC_POOL_UNAVAILABLE' });
+  assert.throws(() => makeConfiguration(mixed), error => error.code === 'ACCOUNT_SELECTION_REQUIRED');
+  assert.equal(makeConfiguration(mixed, ['trae/deepseek-v4.1-flash']).dsh.reasoningEffort, 'preserve');
+  assert.throws(() => makeConfiguration({ groups: [{ id: 'trae', models: [{ id: 'deepseek-v4.1-flash' }] }] }), { code: 'ACCOUNT_SELECTION_REQUIRED' });
 });
 test('local credential access is opt-in even when a DSH home is provided', async t => {
   const client = new DshClient({ dshHome: temp(t), cookie: '', token: '' });
@@ -142,7 +142,9 @@ test('selection failure cools the first lane and uses backup before the only pro
 for (const mode of ['disconnect', 'tool', 'silent']) test(`${mode}: never replay an accepted or uncertain prompt; retain unknown evidence`, async t => {
   const { client, calls } = await host(t, { mode });
   const dir = temp(t);
-  await assert.rejects(runOneTurn({ client, config: config(), stateDir: dir, prompt: 'synthetic', timeoutMs: 100 }));
+  // 这里要验证的是「prompt 已提交、结果未知时不重放」，所以超时预算必须足够
+  // 让提交先发生：100ms 在并行跑全套时会先于提交到期，导致偶发 0 次提交。
+  await assert.rejects(runOneTurn({ client, config: config(), stateDir: dir, prompt: 'synthetic', timeoutMs: 1000 }));
   assert.equal(calls.filter(c => c.endpoint === 'session/prompt').length, 1);
   const files = fs.readdirSync(dir).filter(name => /^[0-9a-f-]{36}\.json$/.test(name));
   const saved = JSON.parse(fs.readFileSync(path.join(dir, files[0])));
@@ -181,9 +183,9 @@ test('native plugin registers a useful command; doctor/setup never invoke infere
   assert.equal(definition.name, 'bfy-ofm');
   const invoke = rawInput => definition.handler({ agent: { id: 'invoking-session' }, rawInput, signal: new AbortController().signal });
   assert.equal((await invoke('doctor')).kind, 'success');
-  assert.equal((await invoke('onboard')).kind, 'success');
+  assert.equal((await invoke('onboard free')).kind, 'success');
   assert.equal(calls.length, 1);
-  assert.equal((await invoke('chat')).kind, 'success');
+  assert.equal((await invoke('setup free')).kind, 'success');
   assert.equal(calls[0].sessionId, 'invoking-session');
   assert.equal(calls[0].provider, 'our-free-model');
 });

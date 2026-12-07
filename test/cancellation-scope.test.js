@@ -9,11 +9,29 @@ function withFetch(t, fetchImpl) {
   t.after(() => { globalThis.fetch = original; });
 }
 
+function pendingUntilAbort(t, signal, onStart) {
+  return new Promise((_resolve, reject) => {
+    const hold = setTimeout(() => {}, 5_000);
+    const cleanup = () => clearTimeout(hold);
+    t.after(cleanup);
+    if (signal.aborted) {
+      cleanup();
+      reject(signal.reason);
+      return;
+    }
+    signal.addEventListener('abort', () => {
+      cleanup();
+      reject(signal.reason);
+    }, { once: true });
+    onStart?.();
+  });
+}
+
 test('caller cancellation remains ABORTED when fetch rejects with an ordinary Error reason', async (t) => {
   let captured;
   withFetch(t, (_url, options) => {
     captured = options.signal;
-    return new Promise((_resolve, reject) => options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true }));
+    return pendingUntilAbort(t, options.signal);
   });
   const client = new DshClient({ baseUrl: 'http://127.0.0.1:3080', cookie: 'fixture', timeoutMs: 1000 });
   const controller = new AbortController();
@@ -26,9 +44,7 @@ test('caller cancellation remains ABORTED when fetch rejects with an ordinary Er
 });
 
 test('request deadline is TIMEOUT, distinct from caller cancellation', async (t) => {
-  withFetch(t, (_url, options) => new Promise((_resolve, reject) => {
-    options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true });
-  }));
+  withFetch(t, (_url, options) => pendingUntilAbort(t, options.signal));
   const client = new DshClient({ baseUrl: 'http://127.0.0.1:3080', cookie: 'fixture', timeoutMs: 10 });
   await assert.rejects(client.callUnary('session/list'), { code: 'TIMEOUT' });
 });
@@ -81,7 +97,7 @@ test('follow passes cancellation through authentication and never opens the stre
   let captured;
   withFetch(t, (_url, options) => {
     captured = options.signal;
-    return new Promise((_resolve, reject) => options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true }));
+    return pendingUntilAbort(t, options.signal);
   });
   const client = new DshClient({ baseUrl: 'http://127.0.0.1:3080', cookie: '', token: 'fixture-token', timeoutMs: 1000 });
   const controller = new AbortController();
@@ -96,10 +112,7 @@ test('cancellation or request deadline while reading JSON keeps its cancellation
   let bodyStarted;
   withFetch(t, async (_url, options) => ({
     ok: true,
-    json: () => new Promise((_resolve, reject) => {
-      options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true });
-      bodyStarted();
-    })
+    json: () => pendingUntilAbort(t, options.signal, bodyStarted)
   }));
   const run = async (timeoutMs, expectedCode) => {
     const entered = new Promise(resolve => { bodyStarted = resolve; });

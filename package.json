@@ -1,6 +1,6 @@
 {
   "name": "baifanyu-ofm",
-  "version": "0.4.0-beta.6",
+  "version": "0.4.0",
   "description": "白饭鱼账号 Router：账号连接、余额与模型管理，一键接入本机反代",
   "type": "module",
   "license": "MIT",

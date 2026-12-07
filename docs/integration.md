@@ -1,4 +1,4 @@
-> 0.4.0-beta.6：默认使用白饭鱼独立账号引擎，无需 OFM。新安装与账号主流程以 README.md 和 independent-engine.md 为准；下文保留的 OFM/免费池/CLI 内容为历史兼容说明。托管出口已支持 Chat、Responses、Anthropic 三协议。
+> 0.4.0：默认使用白饭鱼独立账号引擎，无需 OFM。新安装与账号主流程以 README.md 和 independent-engine.md 为准；下文保留的 OFM/免费池/CLI 内容为历史兼容说明。托管出口已支持 Chat、Responses、Anthropic 三协议。
 
 0.3.1 当前行为以 [接入说明](deepseek-onboarding.md) 为准：默认免费池，不限制手动或桥接选模。以下旧版接口说明用于兼容参考。
 

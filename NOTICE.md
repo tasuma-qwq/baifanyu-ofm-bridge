@@ -10,6 +10,6 @@
 
 制品不包括本机配置、账号索引、聊天、日记、人格、日志或授权资料；测试使用合成凭据。旧版互操作方案与历史故障不作为当前独立模式的架构约束。
 
-0.4.0-beta.6 进一步复用同一固定提交的 forward、anthropic、failure、deferred-response、gemini、local-optimize 与 completion 纯协议实现，固定输入和适配后的哈希均列在 PROVENANCE.json。TRAE 工具正则的传输兼容层由白饭鱼新增，保留宿主原有输入校验。
+0.4.0 进一步复用同一固定提交的 forward、anthropic、failure、deferred-response、gemini、local-optimize 与 completion 纯协议实现，固定输入和适配后的哈希均列在 PROVENANCE.json。TRAE 工具正则的传输兼容层由白饭鱼新增，保留宿主原有输入校验。
 
 公开分发时已清空上游 Gemini Cloud Code 默认 OAuth 客户端字面量以符合公网密钥扫描规范；自定义客户端请通过环境变量 CMDC_PAK_GOOGLE_CLIENT_ID 与 CMDC_PAK_GOOGLE_CLIENT_SECRET 配置。
